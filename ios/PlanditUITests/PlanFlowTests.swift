@@ -9,7 +9,7 @@ final class PlanFlowTests: XCTestCase {
     @MainActor private func launch(_ extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         // A fixed start time, so places aren't closed when the tests run at night.
-        app.launchArguments = ["-skipAuth", "-resetData", "-startDetent", "large", "-planStart", "11:00"] + extra
+        app.launchArguments = ["-skipAuth", "-resetData", "-startDetent", "large", "-planStart", "11:00", "-clock", "11:00"] + extra
         app.launch()
         return app
     }
@@ -39,7 +39,7 @@ final class PlanFlowTests: XCTestCase {
     }
 
     @MainActor func testPlanIsInTheTabBarOnEveryTab() {
-        for tab in ["today", "saved", "profile", "settings"] {
+        for tab in ["today", "saved", "profile"] {
             let app = launch(["-startTab", tab])
             XCTAssertTrue(app.buttons["plan-button"].waitForExistence(timeout: 5), "missing on \(tab)")
             XCTAssertEqual(app.buttons["plan-button"].label, "Plan a day")

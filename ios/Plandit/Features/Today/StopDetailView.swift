@@ -3,13 +3,15 @@ import SwiftUI
 struct StopDetailView: View {
     let stopID: UUID
     @Environment(PlanditStore.self) private var store
+    /// Keeps editing the plan it opened on.
+    @TodayContext(pinned: true) private var today
     @Environment(\.dismiss) private var dismiss
     @State private var isEditingCost = false
     @State private var isEditingTime = false
     @State private var choosingLeg: StopRef?
 
     var body: some View {
-        if let stop = store.stop(id: stopID), let number = store.stopNumber(id: stopID) {
+        if let stop = today.stop(id: stopID), let number = today.stopNumber(id: stopID) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     VStack(alignment: .leading, spacing: Space.xs) {
@@ -24,6 +26,8 @@ struct StopDetailView: View {
                             .foregroundStyle(.inkMuted)
                     }
 
+                    StatusPicker(stop: stop)
+
                     VStack(alignment: .leading, spacing: Space.md) {
                         Button { isEditingTime = true } label: {
                             HStack {
@@ -33,24 +37,30 @@ struct StopDetailView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(stop.status == .done)
+                        .disabled(stop.status == .done || !today.canEdit)
                         .accessibilityHint("Change when you go and how long you stay")
                         .accessibilityIdentifier("stop-time")
-                        Button { isEditingCost = true } label: {
-                            HStack {
-                                FactRow(icon: .wallet, title: stop.costIsCustom ? "Your estimate" : "Estimated cost", value: costValue(stop))
-                                Icon(.chevronRight, size: 16).foregroundStyle(.inkMuted)
+                        if today.controls.budgetAndExtras {
+                            Button { isEditingCost = true } label: {
+                                HStack {
+                                    FactRow(icon: .wallet, title: stop.costIsCustom ? "Your estimate" : "Estimated cost", value: costValue(stop))
+                                    Icon(.chevronRight, size: 16).foregroundStyle(.inkMuted)
+                                }
+                                .contentShape(Rectangle())
                             }
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Change what this stop costs")
+                            .accessibilityIdentifier("stop-cost")
+                        } else {
+                            // A group plan's costs aren't edited (G3b-2).
+                            FactRow(icon: .wallet, title: "Estimated cost", value: stop.estimatedCost.dollarsText)
+                                .accessibilityIdentifier("stop-cost-fixed")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Change what this stop costs")
-                        .accessibilityIdentifier("stop-cost")
                         FactRow(icon: .mapPin, title: "Address", value: stop.place.address)
                         if let hours = stop.place.hours {
                             FactRow(icon: .info, title: "Hours", value: hours)
                         }
-                        if let leg = store.today.leg(after: stop) {
+                        if let leg = today.plan.leg(after: stop) {
                             Button { choosingLeg = StopRef(id: leg.id) } label: {
                                 HStack {
                                     FactRow(icon: leg.mode.icon, title: "Next", value: leg.summary)
@@ -59,7 +69,7 @@ struct StopDetailView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .disabled(store.today.state(of: leg) == .completed)
+                            .disabled(today.plan.state(of: leg) == .completed || !today.canEdit)
                             .accessibilityHint("Choose walk, subway or drive")
                         }
                     }
@@ -78,7 +88,7 @@ struct StopDetailView: View {
 
                     VStack(spacing: Space.sm) {
                         Button {
-                            stop.place.openDirections(by: store.travelMode(into: stop.id))
+                            stop.place.openDirections(by: today.travelMode(into: stop.id))
                         } label: {
                             HStack(spacing: Space.xs) {
                                 Icon(.navigation, size: 18)
@@ -87,16 +97,18 @@ struct StopDetailView: View {
                         }
                         .buttonStyle(.primary)
 
-                        ProgressButtons(stop: stop)
 
-                        Button(role: .destructive) {
-                            dismiss()
-                            withAnimation(.snappy) { store.removeStop(stop.id) }
-                        } label: {
-                            Text("Remove from plan")
-                                .font(.label)
-                                .foregroundStyle(.error)
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                        if today.canEdit {
+                            Button(role: .destructive) {
+                                dismiss()
+                                withAnimation(.snappy) { today.remove(stop.id) }
+                            } label: {
+                                Text("Remove from plan")
+                                    .font(.label)
+                                    .foregroundStyle(.error)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .accessibilityIdentifier("remove-from-plan")
                         }
                     }
                 }
@@ -122,36 +134,44 @@ struct StopDetailView: View {
     }
 }
 
-/// "I'm here" and "Done here" move the day forward; the map and timeline follow.
-private struct ProgressButtons: View {
+/// Where you are with this stop: Planned, I'm here or Done. Any choice can be changed back with one tap,
+/// and the Undo bar covers what it did to the stops around it.
+private struct StatusPicker: View {
     let stop: PlanStop
-    @Environment(PlanditStore.self) private var store
+    /// Keeps editing the plan it opened on.
+    @TodayContext(pinned: true) private var today
 
     var body: some View {
-        HStack(spacing: Space.sm) {
-            if stop.status != .now {
-                Button {
-                    withAnimation(.snappy) { store.arrive(at: stop.id) }
-                } label: {
-                    HStack(spacing: Space.xs) {
-                        Icon(.mapPin, size: 18)
-                        Text("I'm here")
-                    }
-                }
-                .buttonStyle(.secondary)
-                .transition(.opacity)
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Picker("Status", selection: Binding(get: { stop.status }, set: { change(to: $0) })) {
+                Text("Planned").tag(StopStatus.upcoming)
+                Text("I'm here").tag(StopStatus.now)
+                Text("Done").tag(StopStatus.done)
             }
-            if stop.status != .done {
-                Button {
-                    withAnimation(.snappy) { store.complete(stop.id) }
-                } label: {
-                    HStack(spacing: Space.xs) {
-                        Icon(.circleCheck, size: 18)
-                        Text("Done here")
-                    }
-                }
-                .buttonStyle(.secondary)
-                .transition(.opacity)
+            .pickerStyle(.segmented)
+            .disabled(!today.canEdit)
+            .accessibilityIdentifier("stop-status")
+            Text(hint)
+                .font(.metadata)
+                .foregroundStyle(.inkMuted)
+        }
+    }
+
+    private var hint: String {
+        switch stop.status {
+        case .upcoming: "Tap I'm here when you arrive. Stops before it are marked done."
+        case .now: "Tap Done when you leave. The next stop becomes I'm here."
+        case .done: "Went back or tapped by mistake? Tap Planned or I'm here."
+        }
+    }
+
+    private func change(to status: StopStatus) {
+        guard status != stop.status else { return }
+        withAnimation(.snappy) {
+            switch status {
+            case .upcoming: today.leave(stop.id)
+            case .now: today.arrive(at: stop.id)
+            case .done: today.complete(stop.id)
             }
         }
     }

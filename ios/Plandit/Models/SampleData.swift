@@ -52,8 +52,8 @@ enum SampleData {
     static let dayPlan: DayPlan = {
         let pastry = PlanStop(place: hungarianPastry, start: at(9, 30), durationMinutes: 45, estimatedCost: 9, note: "Quiet start near campus. You saved it from @morningside.eats.", sourcePostID: pastryPost.id, status: .done)
         let museum = PlanStop(place: met, start: at(10, 45), durationMinutes: 120, estimatedCost: 5, note: "Pay what you wish with a NY student ID.", sourcePostID: metPost.id, status: .now)
-        let walk = PlanStop(place: highLine, start: at(13, 15), durationMinutes: 75, estimatedCost: 0, note: "Free, and it walks you straight to lunch.", sourcePostID: highLinePost.id, status: .upcoming)
-        let lunch = PlanStop(place: losTacos, start: at(14, 45), durationMinutes: 45, estimatedCost: 15, note: "Late lunch after the rush.", sourcePostID: tacosPost.id, status: .upcoming)
+        let walk = PlanStop(place: highLine, start: at(13, 20), durationMinutes: 70, estimatedCost: 0, note: "Free, and it walks you straight to lunch.", sourcePostID: highLinePost.id, status: .upcoming)
+        let lunch = PlanStop(place: losTacos, start: at(14, 50), durationMinutes: 45, estimatedCost: 15, note: "Late lunch after the rush.", sourcePostID: tacosPost.id, status: .upcoming)
         let park = PlanStop(place: washingtonSquare, start: at(16, 0), durationMinutes: 90, estimatedCost: 0, note: "Free time in the park before dinner.", status: .upcoming)
         let dinner = PlanStop(place: joesPizza, start: at(17, 45), durationMinutes: 30, estimatedCost: 7, note: "Two slices keeps you under budget.", status: .upcoming)
 
@@ -75,10 +75,9 @@ enum SampleData {
     // MARK: - Profile
 
     static let profile = UserProfile(name: "Abraham", school: "Columbia University", homeBase: "Morningside Heights", defaultBudget: 60, travelModes: "Walk + subway")
-    static let stats = UserStats(plansCompleted: 12, neighborhoodsVisited: 9, milesWalked: 41.2, averageSpend: 23, plansUnderBudget: 10, streakWeeks: 3)
     static let pastPlans = [
-        PastPlan(title: "Sunday in the West Village", date: daysAgo(6), stopCount: 5, cost: 31),
-        PastPlan(title: "Harlem food crawl", date: daysAgo(13), stopCount: 4, cost: 38),
+        PastPlan(title: "Sunday in the West Village", date: daysAgo(6), stopCount: 5, cost: 31, budget: 40, walkingMiles: 2.1, fares: 0),
+        PastPlan(title: "Harlem food crawl", date: daysAgo(13), stopCount: 4, cost: 38, budget: 60, walkingMiles: 1.2, fares: 5.80),
         PastPlan(title: "Free museum Friday", date: daysAgo(22), stopCount: 3, cost: 12),
     ]
 

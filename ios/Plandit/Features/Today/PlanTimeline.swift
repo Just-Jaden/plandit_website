@@ -4,8 +4,11 @@ import SwiftUI
 struct PlanTimeline: View {
     let plan: DayPlan
     @Environment(PlanditStore.self) private var store
+    @TodayContext private var today
     /// The trip whose walk / subway / drive options are open.
     @State private var choosingLeg: StopRef?
+    /// The stop whose friends' swap picks are open.
+    @State private var reviewingSwaps: StopRef?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -16,9 +19,19 @@ struct PlanTimeline: View {
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
-                    StopActions(stop: stop)
+                    if today.canEdit {
+                        StopActions(stop: stop)
+                    }
                 }
                 .transition(.opacity.combined(with: .move(edge: .leading)))
+
+                // Mode 1's swap picks are about your own shared plan, not a group plan.
+                if today.controls.shareAnswers, let picks = store.swapMarks[stop.id] {
+                    SwapMarkRow(count: picks.count, stopName: stop.place.name, railColor: leg.map { plan.state(of: $0).color }) {
+                        reviewingSwaps = StopRef(id: stop.id)
+                    }
+                    .transition(.opacity)
+                }
 
                 if let leg {
                     let state = plan.state(of: leg)
@@ -28,14 +41,15 @@ struct PlanTimeline: View {
                         TravelLegRow(leg: leg, state: state)
                     }
                     .buttonStyle(.plain)
-                    .disabled(state == .completed)
-                    .accessibilityHint(state == .completed ? "" : "Choose walk, subway or drive")
+                    .disabled(state == .completed || !today.canEdit)
+                    .accessibilityHint(state == .completed || !today.canEdit ? "" : "Choose walk, subway or drive")
                     .accessibilityIdentifier("leg-\(index + 1)")
                     .transition(.opacity)
                 }
             }
         }
         .sheet(item: $choosingLeg) { TravelOptionsSheet(legID: $0.id) }
+        .sheet(item: $reviewingSwaps) { StopSwapSheet(stopID: $0.id) }
     }
 }
 
@@ -43,26 +57,39 @@ struct PlanTimeline: View {
 struct StopActions: View {
     let stop: PlanStop
     var onRemove: (() -> Void)?
-    @Environment(PlanditStore.self) private var store
+    @TodayContext private var today
 
     var body: some View {
-        if stop.status != .now {
+        switch stop.status {
+        case .upcoming:
             Button {
-                withAnimation(.snappy) { store.arrive(at: stop.id) }
+                withAnimation(.snappy) { today.arrive(at: stop.id) }
             } label: {
                 Label("I'm here", image: "Icons/map-pin")
+            }
+        case .now:
+            Button {
+                withAnimation(.snappy) { today.leave(stop.id) }
+            } label: {
+                Label("Not here yet", image: "Icons/undo-2")
+            }
+        case .done:
+            Button {
+                withAnimation(.snappy) { today.arrive(at: stop.id) }
+            } label: {
+                Label("Not done yet", image: "Icons/undo-2")
             }
         }
         if stop.status != .done {
             Button {
-                withAnimation(.snappy) { store.complete(stop.id) }
+                withAnimation(.snappy) { today.complete(stop.id) }
             } label: {
                 Label("Done here", image: "Icons/circle-check")
             }
         }
         Button(role: .destructive) {
             onRemove?()
-            withAnimation(.snappy) { store.removeStop(stop.id) }
+            withAnimation(.snappy) { today.remove(stop.id) }
         } label: {
             Label("Remove from plan", image: "Icons/trash-2")
         }
@@ -116,9 +143,44 @@ private struct TimelineStopRow: View {
     }
 }
 
+/// "2 would swap" under a stop friends would swap; opens what they picked.
+private struct SwapMarkRow: View {
+    let count: Int
+    let stopName: String
+    /// The rail carries on down to the trip after the stop; nil for the last stop.
+    let railColor: Color?
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: Space.sm) {
+            Rectangle()
+                .fill(railColor ?? .clear)
+                .frame(width: 2)
+                .frame(maxHeight: .infinity)
+                .frame(width: 28)
+            Button(action: action) {
+                HStack(spacing: Space.xxs) {
+                    Icon(.users, size: 16)
+                    Text(ShareAnswersText.wouldSwap(count))
+                    Icon(.chevronRight, size: 14).foregroundStyle(.inkMuted)
+                }
+                .outlinedControl()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(count == 1 ? "1 friend would swap \(stopName)" : "\(count) friends would swap \(stopName)")
+            .accessibilityHint("Shows what they picked")
+            .accessibilityIdentifier("swap-mark-\(stopName)")
+            Spacer(minLength: 0)
+        }
+        .padding(.bottom, Space.xs)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 private struct TravelLegRow: View {
     let leg: TravelLeg
     let state: LegState
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: Space.sm) {
@@ -126,7 +188,8 @@ private struct TravelLegRow: View {
                 .frame(width: 28)
             HStack(spacing: Space.xs) {
                 Icon(leg.mode.icon, size: 16)
-                Text(leg.summary).lineLimit(2)
+                // Two lines at standard sizes; at accessibility sizes the whole trip shows.
+                Text(leg.summary).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             }
             .font(.metadata)
             .foregroundStyle(state == .active ? Color.ink : Color.inkMuted)

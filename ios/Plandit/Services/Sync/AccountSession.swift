@@ -6,19 +6,60 @@ final class AccountSession {
     let userID: String
     let store: PlanditStore
     let sync: SyncCoordinator?
+    /// Bootstrap seeded a brand-new account: the server had no copy and this phone had no file
+    /// (`SyncDecision.seedAndPush` or `.seedOffline`). Drives the first-run tutorial (D-1).
+    let isNewAccount: Bool
+    /// This account's group plans (mode 3); nil without the server (a local-only account).
+    private(set) var groups: GroupPlanStore?
     private let storage: SnapshotStore
 
-    init(userID: String, store: PlanditStore, sync: SyncCoordinator?, storage: SnapshotStore) {
+    init(userID: String, store: PlanditStore, sync: SyncCoordinator?, storage: SnapshotStore, isNewAccount: Bool = false,
+         groups: GroupPlanStore? = nil) {
         self.userID = userID
         self.store = store
         self.sync = sync
         self.storage = storage
+        self.isNewAccount = isNewAccount
+        self.groups = groups
     }
 
     /// `-skipAuth`: the pre-account file with its sample data, no network at all.
     static func local(userID: String) -> AccountSession {
-        AccountSession(userID: userID, store: PlanditStore.load(), sync: nil, storage: .default)
+        let store = PlanditStore.load()
+        #if DEBUG
+        // `-fakeSharing` (or `-fakeSharing fail`): links without the server, for UI tests.
+        // `-fakeAnswers` adds friends' fixed answers on the link (`FakeShareAnswers`).
+        if let index = CommandLine.arguments.firstIndex(of: "-fakeSharing") {
+            let next = CommandLine.arguments.indices.contains(index + 1) ? CommandLine.arguments[index + 1] : ""
+            let sharing = FakePlanSharing(fails: next == "fail")
+            store.sharing = sharing
+            if CommandLine.arguments.contains("-fakeAnswers") {
+                store.answerClient = FakeShareAnswers(sharing: sharing)
+            }
+            // `-fakeRequests` (or `-fakeRequests clash`): "Ask friends what works" links with
+            // friends' fixed answers (`FakePlanRequests`).
+            if let index = CommandLine.arguments.firstIndex(of: "-fakeRequests") {
+                let next = CommandLine.arguments.indices.contains(index + 1) ? CommandLine.arguments[index + 1] : ""
+                store.requestClient = FakePlanRequests(sharing: sharing, clashes: next == "clash")
+            }
+        }
+        #endif
+        return AccountSession(userID: userID, store: store, sync: nil, storage: .default)
     }
+
+    #if DEBUG
+    /// `-fakeGroupPlans [scenario]` with `-skipAuth`: group plans from `FakeGroupPlanServer`, for UI
+    /// tests. Every launch starts from the fake's seed, so the cache an earlier launch left goes first.
+    func attachFakeGroupPlans(_ arguments: [String] = CommandLine.arguments, directory: URL = SnapshotStore.directory) async {
+        guard groups == nil, let server = await FakeGroupPlanServer.launch(arguments, now: AppClock.now) else { return }
+        try? FileManager.default.removeItem(at: GroupPlanStore.cacheURL(for: userID, in: directory))
+        // On Today's clock (`-clock`), so "Mark them done" and "Start from now" agree with the card.
+        let groups = GroupPlanStore(userID: userID, server: server, directory: directory, now: { AppClock.now })
+        groups.history = store
+        self.groups = groups
+        await groups.refreshList()
+    }
+    #endif
 
     /// Sign-in: ask the server for the account's copy and decide between it, the local file and a
     /// fresh seed (see `SyncDecision`). Without an API client the account is local-only.
@@ -63,7 +104,8 @@ final class AccountSession {
         var version = previous.version
         var dirty: Bool
         var readOnly = false
-        switch SyncDecision.initial(hasLocalFile: storage.exists, state: previous, remote: remote) {
+        let decision = SyncDecision.initial(hasLocalFile: storage.exists, state: previous, remote: remote)
+        switch decision {
         case .adoptServer(let remoteSnapshot):
             version = remoteSnapshot.version
             if let decoded = try? SnapshotStore.decode(remoteSnapshot.data) {
@@ -101,15 +143,24 @@ final class AccountSession {
         let store = PlanditStore(snapshot: snapshot, extractor: extractor, storage: storage) { event in
             Task { try? await eventClient.send(event) }
         }
+        store.sharing = SharedPlanClient(api: api)
+        store.answerClient = ShareAnswersClient(api: api)
+        store.requestClient = PlanRequestClient(api: api)
         store.persistNow()
         let sync = SyncCoordinator(userID: user.id, client: client, stateStore: stateStore, store: store)
         sync.start(version: version, dirty: dirty, readOnly: readOnly)
         store.rollOverIfNeeded()
+        // Group plans are the server's, not the snapshot's: their own cache file, kept as they are
+        // when this account's copy is read-only. A group day that's over is filed into this store.
+        let groups = GroupPlanStore(userID: user.id, server: GroupPlanClient(api: api), directory: directory)
+        groups.history = store
         if !readOnly {
             // Kept while read-only: a later bootstrap that can sync again will take it.
             AccountSeed.retireLegacyFile(in: legacyStore)
         }
-        return AccountSession(userID: user.id, store: store, sync: sync, storage: storage)
+        // Saves made before signing in mean this person has used Plandit already.
+        let isNewAccount = decision.seedsNewAccount && legacyPosts.isEmpty
+        return AccountSession(userID: user.id, store: store, sync: sync, storage: storage, isNewAccount: isNewAccount, groups: groups)
     }
 
     /// Detaches the store from the file, the sync and the events API. Idempotent; the session is
@@ -117,6 +168,14 @@ final class AccountSession {
     func tearDown() {
         store.close()
         sync?.close()
+        groups?.close()
+    }
+
+    /// Sign-out: this account's group plans leave the phone, and nothing more is sent (REM-4). An
+    /// edit still waiting to be sent is lost; the server's plan stays as it is.
+    func forgetGroupPlans() {
+        groups?.close()
+        groups?.deleteCache()
     }
 
     /// After the server deleted the account: nothing of it stays on this phone.
@@ -124,5 +183,16 @@ final class AccountSession {
         tearDown()
         sync?.forget()
         storage.reset()
+        groups?.deleteCache()
+    }
+}
+
+private extension SyncDecision {
+    /// Nothing on the server or the phone: a fresh seed. Exhaustive, so a new case has to choose.
+    var seedsNewAccount: Bool {
+        switch self {
+        case .seedAndPush, .seedOffline: true
+        case .adoptServer, .keepLocalAndPush, .keepLocalOffline: false
+        }
     }
 }

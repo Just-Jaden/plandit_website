@@ -10,27 +10,49 @@ struct PickedVideo: Transferable {
         FileRepresentation(contentType: .movie) { video in
             SentTransferredFile(video.url)
         } importing: { received in
-            let mediaStore = TemporaryMediaStore()
-            try mediaStore.validate(received.file)
-            try FileManager.default.createDirectory(
-                at: mediaStore.root,
-                withIntermediateDirectories: true
-            )
-            let fileExtension = received.file.pathExtension.isEmpty
-                ? "mov"
-                : received.file.pathExtension
-            let destination = mediaStore.root
-                .appending(path: "Picker-\(UUID().uuidString).\(fileExtension)")
-            try FileManager.default.copyItem(at: received.file, to: destination)
-            return PickedVideo(url: destination)
+            // Staged like a shared video: checked, and its 24 hours count from now, not from filming.
+            PickedVideo(url: try TemporaryMediaStore().stage(received.file))
         }
     }
 }
 
-/// Manual fallback for the share extension: paste a TikTok or Reel link.
-struct AddLinkSheet: View {
+extension View {
+    /// "Add a link", the manual fallback for the share extension. The only way to show it, so a
+    /// group plan invite pasted from anywhere opens the join sheet once this sheet has gone (JN-1).
+    /// `onSaved` gets the saved post's id after the sheet closes.
+    func addLinkSheet(isPresented: Binding<Bool>, onSaved: @escaping (UUID) -> Void) -> some View {
+        modifier(AddLinkPresenter(isPresented: isPresented, onSaved: onSaved))
+    }
+}
+
+/// Holds an invite pasted in "Add a link" until that sheet has gone: a second sheet can't open
+/// while it's still up.
+private struct AddLinkPresenter: ViewModifier {
+    @Binding var isPresented: Bool
+    let onSaved: (UUID) -> Void
+    @Environment(SheetRouter.self) private var router
+    @State private var invite: String?
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented, onDismiss: openInvite) {
+            AddLinkSheet(onSaved: onSaved, onInvite: { invite = $0 })
+        }
+    }
+
+    private func openInvite() {
+        guard let token = invite else { return }
+        invite = nil
+        router.join(invite: token)
+    }
+}
+
+/// Manual fallback for the share extension: paste a TikTok or Reel link. A group plan invite
+/// link pasted here goes to the join sheet instead (JN-1). Shown with `addLinkSheet`.
+private struct AddLinkSheet: View {
     /// Called with the saved post's id after the sheet closes.
-    var onSaved: (UUID) -> Void = { _ in }
+    let onSaved: (UUID) -> Void
+    /// Called with an invite link's token, just before the sheet closes for the join sheet.
+    let onInvite: (String) -> Void
     @Environment(PlanditStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -44,16 +66,14 @@ struct AddLinkSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.md) {
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        Text("Add a link").font(.sectionHeading).foregroundStyle(.ink)
-                        Text("Paste a TikTok or Instagram Reel link. We'll add the place to your map with its price and hours.")
-                            .font(.bodyText)
-                            .foregroundStyle(.inkMuted)
-                    }
+                    Text("Paste a TikTok or Instagram post or Reel link. We'll add the place to your map with its price and hours.")
+                        .font(.bodyText)
+                        .foregroundStyle(.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     VStack(alignment: .leading, spacing: Space.xs) {
                         Text("Link").font(.label).foregroundStyle(.ink)
-                        TextField("tiktok.com/@creator/video/…", text: $text)
+                        TextField("TikTok or Instagram link", text: $text)
                             .font(.bodyText)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
@@ -73,14 +93,23 @@ struct AddLinkSheet: View {
                             Text(errorMessage)
                                 .font(.metadata)
                                 .foregroundStyle(.error)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         PasteButton(payloadType: String.self) { strings in
                             text = strings.first ?? ""
                             errorMessage = nil
+                            // An invite goes straight to its join sheet; a post waits for Save.
+                            if InviteLink.token(in: text) != nil { save() }
                         }
                         .labelStyle(.titleOnly)
                         .tint(Color.ink)
                     }
+
+                    // Right under the field, so the keyboard never covers it (W-11).
+                    Button("Save to Plandit", action: save)
+                        .buttonStyle(.primary)
+                        .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .accessibilityIdentifier("save-social-link")
 
                     HStack(spacing: Space.sm) {
                         Rectangle().fill(Color.border).frame(height: 1)
@@ -90,19 +119,17 @@ struct AddLinkSheet: View {
 
                     VStack(alignment: .leading, spacing: Space.xs) {
                         Text("Use a video").font(.label).foregroundStyle(.ink)
-                        Text("If the link does not include enough detail, choose a video you are allowed to share. Plandit reads it on this device and deletes the temporary copy.")
+                        Text("If the link doesn't include enough detail, choose a video you are allowed to share. Plandit reads it on this device and deletes the temporary copy.")
                             .font(.bodyText)
                             .foregroundStyle(.inkMuted)
-                        PhotosPicker(
+                            .fixedSize(horizontal: false, vertical: true)
+                        VideoSourceButtons(
                             selection: $selectedVideo,
-                            matching: .videos,
-                            photoLibrary: .shared()
-                        ) {
-                            Label("Choose from Photos", systemImage: "video")
-                        }
-                        .buttonStyle(.secondary)
-                        .disabled(isProcessingVideo)
-                        .accessibilityIdentifier("choose-video-photos")
+                            isChoosingFile: $isChoosingVideo,
+                            isDisabled: isProcessingVideo,
+                            photosIdentifier: "choose-video-photos",
+                            filesIdentifier: "choose-video-files"
+                        )
 
                         if isProcessingVideo {
                             HStack(spacing: Space.xs) {
@@ -112,38 +139,23 @@ struct AddLinkSheet: View {
                             .font(.metadata)
                             .foregroundStyle(.inkMuted)
                         }
-
-                        Button {
-                            isChoosingVideo = true
-                        } label: {
-                            Text("Choose from Files")
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isProcessingVideo)
                     }
                 }
                 .padding(Space.lg)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Color.surface)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: Space.sm) {
-                    Button("Save to Plandit", action: save)
-                        .buttonStyle(.primary)
-                        .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
-                        .accessibilityIdentifier("save-social-link")
-
+            .navigationTitle("Add a link")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
-                        .buttonStyle(.secondary)
                         .accessibilityIdentifier("cancel-add-link")
                 }
-                .padding(.horizontal, Space.lg)
-                .padding(.vertical, Space.sm)
-                .background(Color.surface)
-                .overlay(alignment: .top) { Hairline() }
             }
         }
-        .presentationDetents([.medium, .large])
+        // Full height, so nothing starts below the sheet's edge mid-sentence (W-11).
+        .presentationDetents([.large])
         .presentationBackground(Color.surface)
         .onChange(of: selectedVideo) { _, item in
             guard let item else { return }
@@ -182,8 +194,14 @@ struct AddLinkSheet: View {
     }
 
     private func save() {
+        // A group plan invite opens the join sheet, not place finding (JN-1).
+        if let token = InviteLink.token(in: text) {
+            onInvite(token)
+            dismiss()
+            return
+        }
         guard let url = LinkParser.firstWebURL(in: text) else {
-            errorMessage = "Paste a TikTok video or Instagram Reel link."
+            errorMessage = "Paste a link to a TikTok or an Instagram post or Reel."
             return
         }
         do {

@@ -58,11 +58,15 @@ INSTALLED_APPS = [
     "plandit.saved",
     "plandit.plans",
     "plandit.waitlist",
+    "plandit.shares",
+    "plandit.groups",
     "resolution",
 ]
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    # Only views decorated with a policy get a header (public_forms.public_page_csp); SECURE_CSP is unset.
+    "django.middleware.csp.ContentSecurityPolicyMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -144,7 +148,10 @@ APPLE_TEAM_ID = env("APPLE_TEAM_ID")
 APPLE_CLIENT_ID = env("APPLE_CLIENT_ID", "com.plandit.app")
 APPLE_SIGNIN_KEY_ID = env("APPLE_SIGNIN_KEY_ID")
 APPLE_SIGNIN_PRIVATE_KEY = env("APPLE_SIGNIN_PRIVATE_KEY").replace("\\n", "\n")
-# Shared secret for GET /api/metrics/ (aggregate usage for the course staff). Empty turns it off.
+# GET /api/metrics/ (aggregate usage for the course staff) holds counts only, never names, emails or
+# ids. It's public by default, so the course staff's tools can read it with no key. METRICS_PUBLIC=0
+# requires METRICS_API_KEY again; with that and an empty key, the endpoint is off.
+METRICS_PUBLIC = env_bool("METRICS_PUBLIC", True)
 METRICS_API_KEY = env("METRICS_API_KEY")
 
 REST_FRAMEWORK = {
@@ -166,13 +173,32 @@ if DEBUG:
 
 # --- CORS: only the marketing site calls the API from a browser (the waitlist form) ---
 
+# --- Shared plan links: plandit.app/p/<slug> once the site forwards /p/ to this API; blank = this host ---
+
+SHARE_BASE_URL = env("SHARE_BASE_URL", "")
+# Friends' input links (plandit.app/g/<slug>) have their own setting, also blank = this host, so /p/
+# can move to the site before it forwards /g/ and /static/plans/ here.
+REQUEST_BASE_URL = env("REQUEST_BASE_URL", "")
+# Group plan invites (plandit.app/j/<token>) too, blank = this host, so they can move on their own once
+# the site forwards /j/ and /static/shares/ here.
+INVITE_BASE_URL = env("INVITE_BASE_URL", "")
+
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "https://plandit.app,https://www.plandit.app")
 CORS_ALLOW_ALL_ORIGINS = DEBUG
 CORS_URLS_REGEX = r"^/api/.*$"
 
 # --- Behind a TLS-terminating proxy in every deployed environment ---
 
-if not DEBUG:
+# The proxy also passes the client's address in X-Forwarded-For. plandit.core.public_forms.client_ip
+# reads that header only when this is on; without a proxy in front, anyone could set it.
+BEHIND_TRUSTED_PROXY = not DEBUG
+# How many X-Forwarded-For entries, counted from the right, our own proxies added, the client's
+# address included: plandit.core.public_forms.client_ip uses the entry this far from the right.
+# Entries further left are whatever the client sent. Public reports of Render's chain show
+# "<client-sent>, <client>, <Cloudflare edge>, <Render internal>", so the default is 3. Measured on
+# our service on November 22, 2026: plain and forged requests alike put the client 3 from the right.
+TRUSTED_PROXY_HOPS = int(env("TRUSTED_PROXY_HOPS", "3"))
+if BEHIND_TRUSTED_PROXY:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
@@ -191,7 +217,16 @@ CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
         "LOCATION": "plandit-development-social-evidence",
-    }
+    },
+    # Rate limits on the public forms (plandit.core.public_forms.rate_limited). In the database so
+    # every gunicorn worker counts together and the counts survive a restart or a sleep; the table
+    # is made by shares/0002 with row level security on. MAX_ENTRIES is raised from 300 because
+    # culling a full table deletes live counts, not only expired ones.
+    "throttle": {
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": "plandit_throttle_cache",
+        "OPTIONS": {"MAX_ENTRIES": 10000},
+    },
 }
 
 # --- I18N / static ------------------------------------------------------------

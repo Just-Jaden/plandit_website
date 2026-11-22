@@ -16,6 +16,8 @@ nearby and on budget, shown on a map.
   feature ideas. Run them by name, e.g. "run persona-sofia on docs/brand_position.md".
 - docs/features/<feature>/: the Feature Forge record for each feature (brief, architecture, plan,
   verification, lessons).
+- README.md, "Usage metrics API": the live sign-up and usage numbers for course staff,
+  `GET https://plandit-api.onrender.com/api/metrics/?days=30`, no key needed.
 
 ## How to run it
 - Stack: native iOS app (SwiftUI, iOS 17+) in `ios/`, Django + Django REST Framework API on
@@ -64,9 +66,10 @@ nearby and on budget, shown on a map.
     account with sync off; `-resetAuth` clears the Keychain session.
   - Supabase "Confirm email" is off: there is no custom SMTP, and the built-in sender only delivers
     to team members. Add SMTP before turning it back on.
-  - Class metrics: `GET https://plandit-api.onrender.com/api/metrics/?days=30` with header
-    `X-Metrics-Key` (value in the Render service's environment). "Real user" = built a plan with
-    at least one stop.
+  - Class metrics: `GET https://plandit-api.onrender.com/api/metrics/?days=30`, public with no key
+    (counts only) so the course staff's agent can read it. `METRICS_PUBLIC=0` in Render requires
+    the `X-Metrics-Key` header again (value in the Render service's environment). "Real user" =
+    built a plan with at least one stop.
   - Foundation's URL behavior changes between iOS versions: `appending(path:)` doubles a trailing
     slash on iOS 18, and the API answers 404. The iPhone 17 Pro test command only covers iOS 26, so
     run the tests on an iOS 18 simulator too before a TestFlight upload. There, about 23 unit tests
@@ -86,11 +89,51 @@ nearby and on budget, shown on a map.
     logs a warning.
   - GitGuardian scans every PR and flags realistic-looking fake tokens in tests. Use obviously
     fake values such as `fake-apple-code-for-tests`.
+  - The app ships for iPhone and iPad: XcodeGen's application preset sets
+    `TARGETED_DEVICE_FAMILY` to "1,2" on each target, overriding the "1" in `ios/project.yml`. So
+    every App Store version needs iPad 13" screenshots too. To make it iPhone-only, set it on the
+    targets themselves, then upload a new build.
   - Xcode 27 can't download iOS 18 simulator runtimes. For the iOS 18 run above, use a device or
     an older Xcode.
   - `ios/scripts/testflight.sh` uploads with the Apple Account signed in to Xcode. If the upload
     fails with "Failed to Use Accounts", sign in again in Xcode → Settings → Accounts. Then rerun
     only the `xcodebuild -exportArchive` step on the archive the script already made.
+  - 1.0 was rejected under Guideline 2.1 (Information Needed) because the Review Notes were empty.
+    App Review wants Notes that cover purpose, audience, how to use it with demo credentials,
+    external services and regional differences, plus a screen recording from a physical device
+    that starts at launch and shows sign-up, sign-in and account deletion (App Review Information
+    → Attachment, .mp4 or .mov). After editing a submitted version, click "Update Review" on the
+    version page, or "Resubmit to App Review" stays disabled.
+  - The App Review demo account is seeded with 9 saved places (docs/app-store/1.0-listing.md).
+    Don't sign in to it on your own phone: sync is last writer wins, so a plan built there
+    replaces the seed.
+  - TikTok's oEmbed endpoint answers 200 for made-up video IDs, so it can't prove a post exists.
+    The backend's public page reader can: real posts return the video's id and author, fake ones
+    status 10204.
+- Group plans (Nov 2026, docs/features/group-plans/):
+  - Django owns the tables, so Supabase's row-level security doesn't protect the API. Keeping each
+    account's and group's data apart rests on the API's queries and their tests.
+  - Account deletion locks the profile first. A route that adds a row pointing at the profile must
+    call `_hold_owner` (`plandit/shares/views.py`) before the insert and answer 401 if the profile is
+    gone. Without it, the request gets a 500 or a deadlock during deletion. The lock order is: profile,
+    shared plans, requests, group plans, then their rows. The sign-in activity write still lacks it.
+  - The public pages `/p/`, `/g/` and `/j/` run no scripts. `/g/` shows the organizer's first name.
+    Any change to what they show also changes `website/privacy.html` and the live copy in Jaden's
+    repo.
+  - Answers and group plans are deleted 30 days after their day, but only when a link or group route
+    runs. Nothing runs on a schedule.
+  - `client_ip` takes the X-Forwarded-For entry `TRUSTED_PROXY_HOPS` from the right (default 3). If
+    Render's proxy count differs, the per-address answer limit is weaker until it's set.
+  - On iOS, `URLSession.shared` writes responses to its disk cache even with
+    `.reloadIgnoringLocalCacheData`. Group calls use their own session with no cache, so nothing
+    about a group outlives sign-out.
+  - UI tests for group plans launch with `-skipAuth -fakeGroupPlans <scenario>` (`empty`,
+    `mayaRemovesStop2`, `youOrganize`); `-seedInvite` hands the app an invite as if shared.
+  - The repo lives in iCloud Drive, which creates untracked " 2" copies of files (`Foo 2.swift`)
+    that Xcode then compiles. Check `git status` before building, never commit them, and run final
+    test builds from a `git archive` export outside iCloud.
+  - UI tests fail at random when the Mac is overloaded. Rerun only the failing suite before calling
+    it a real failure.
 
 ## Team
 | Person | Owns |
